@@ -1,0 +1,8 @@
+*.sec
+*.sig
+*.json
+*.sjson
+/apps/packages/*/*/*
+!/apps/packages/*/*/*.toml
+/lock
+/static-tmp/

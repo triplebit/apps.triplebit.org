@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+# Checks the package tree and downloads every pinned release file into its
+# version directory, where generate.py expects it.
+
+import hashlib
+import http.client
+import re
+import shutil
+import sys
+import time
+import tomllib
+import urllib.request
+from pathlib import Path
+
+PACKAGES = Path("apps/packages")
+HEX64 = re.compile(r"[0-9a-f]{64}")
+# all_abis in generate.py.
+ABIS = {"arm64-v8a", "x86_64", "armeabi-v7a", "x86"}
+ATTEMPTS = 4
+
+
+def fail(message):
+    sys.exit(f"::error::{message}")
+
+
+def file_sha256(file):
+    with open(file, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def load_toml(file):
+    with open(file, "rb") as f:
+        return tomllib.load(f)
+
+
+def parse_release(version_dir):
+    release_file = version_dir / "release.toml"
+    release = load_toml(release_file)
+    types = {"tag": str, "url": str, "sha256": str, "idsig_url": str, "idsig_sha256": str,
+             "version_name": str, "label": str, "min_sdk": int, "abis": list}
+    unknown = set(release) - types.keys()
+    if unknown:
+        fail(f"{release_file} has unknown keys: {', '.join(sorted(unknown))}.")
+    # scripts/import-release writes all of these; scripts/check-pins needs them.
+    for key in ("tag", "version_name", "label", "min_sdk"):
+        if key not in release:
+            fail(f"{release_file} has no {key}. Import the release again with scripts/import-release.")
+    for key, value in release.items():
+        if type(value) is not types[key] or value == "":
+            fail(f"{release_file}: {key} has the wrong type or is empty.")
+    abis = release.get("abis")
+    if abis is not None and (not abis or not all(type(abi) is str and abi in ABIS for abi in abis)
+                             or len(set(abis)) != len(abis)):
+        fail(f"{release_file}: abis must be a list of one or more of {', '.join(sorted(ABIS))}, each once.")
+    if ("idsig_url" in release) != ("idsig_sha256" in release):
+        fail(f"{release_file} must have both idsig_url and idsig_sha256, or neither.")
+    files = [("base.apk", release.get("url"), release.get("sha256"))]
+    if "idsig_url" in release:
+        files.append(("base.apk.idsig", release["idsig_url"], release["idsig_sha256"]))
+    for name, url, sha256 in files:
+        if not isinstance(url, str) or not url.startswith("https://"):
+            fail(f"{release_file}: the URL for {name} must start with https://.")
+        if not isinstance(sha256, str) or not HEX64.fullmatch(sha256):
+            fail(f"{release_file}: the SHA-256 for {name} must be 64 lowercase hex characters.")
+    return [(version_dir / name, url, sha256) for name, url, sha256 in files]
+
+
+def check_tree():
+    """Returns (destination, url, sha256) for every pinned file."""
+    if not PACKAGES.is_dir():
+        fail(f"{PACKAGES} not found. Run this from the repository root.")
+    downloads = []
+    for package in sorted(PACKAGES.iterdir()):
+        # generate.py treats every entry of apps/packages as a package.
+        if not (package / "common-props.toml").is_file():
+            fail(f"{package} is not a package directory with a common-props.toml.")
+        live = []
+        versions = [d for d in package.iterdir() if d.name.isdigit() and d.is_dir()]
+        for version_dir in sorted(versions, key=lambda d: int(d.name)):
+            for name in ("channel.toml", "release.toml"):
+                if not (version_dir / name).is_file():
+                    fail(f"{version_dir} has no {name}.")
+            if load_toml(version_dir / "channel.toml").get("channel") != "old":
+                live.append(version_dir.name)
+            downloads += parse_release(version_dir)
+        if len(live) > 1:
+            fail(
+                f"{package.name} has more than one live version ({', '.join(live)}). "
+                f'Put channel = "old" in channel.toml of every version but the newest: '
+                f"generating deltas between two live versions needs the ina tool, "
+                f"which this repository does not build."
+            )
+    return downloads
+
+
+def download(url, file):
+    request = urllib.request.Request(url, headers={"User-Agent": "apps-repository-fetch"})
+    for attempt in range(1, ATTEMPTS + 1):
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response, open(file, "wb") as f:
+                shutil.copyfileobj(response, f)
+            return
+        except (OSError, http.client.HTTPException) as e:
+            if attempt == ATTEMPTS:
+                file.unlink(missing_ok=True)
+                fail(f"Downloading {url} failed {ATTEMPTS} times; last error: {e}")
+            print(f"Downloading {url} failed ({e}); retrying.", file=sys.stderr)
+            time.sleep(5 * attempt)
+
+
+def fetch(dest, url, sha256):
+    if dest.exists():
+        actual = file_sha256(dest)
+        if actual != sha256:
+            fail(
+                f"{dest} has SHA-256 {actual}, but release.toml pins {sha256}. Delete every "
+                f"file in {dest.parent} except the .toml files and run this again: generate.py "
+                f"caches per-file results next to the APK and would otherwise publish stale hashes."
+            )
+        print(f"{dest}: already present, {dest.stat().st_size} bytes")
+        return
+    tmp = dest.with_name(dest.name + ".download")
+    download(url, tmp)
+    actual = file_sha256(tmp)
+    if actual != sha256:
+        tmp.unlink()
+        fail(f"{url} has SHA-256 {actual}, but release.toml pins {sha256}.")
+    tmp.rename(dest)
+    print(f"{dest}: downloaded, {dest.stat().st_size} bytes")
+
+
+def main():
+    if len(sys.argv) != 1:
+        sys.exit("usage: scripts/fetch-apks (no arguments; run from the repository root)")
+    for dest, url, sha256 in check_tree():
+        fetch(dest, url, sha256)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+# Self-test of scripts/check-pins on a made-up package: it must accept the built
+# site and leave exactly the expected metadata for signing, and it must refuse
+# every tampered site. Needs brotli on PATH.
+
+import copy
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+CHECK_PINS = Path(__file__).resolve().with_name("check-pins")
+PACKAGE = Path("apps/packages/a.b")
+OLD_APK, APK, IDSIG, ICON = b"old apk " * 99, b"new apk " * 99, b"v4 signature", b"icon"
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def write_version(code, channel, apk, extra=""):
+    version_dir = PACKAGE / code
+    version_dir.mkdir(parents=True)
+    (version_dir / "channel.toml").write_text(f'channel = "{channel}"\n')
+    (version_dir / "base.apk").write_bytes(apk)
+    (version_dir / "release.toml").write_text(
+        f'tag = "{code}.0"\nurl = "https://example.invalid/a.apk"\nsha256 = "{sha256(apk)}"\n'
+        f'version_name = "{code}.0"\nlabel = "Example"\nmin_sdk = 26\n{extra}')
+
+
+def write_tree():
+    write_version("1", "old", OLD_APK)
+    write_version("2", "stable", APK, 'idsig_url = "https://example.invalid/a.apk.idsig"\n'
+                  f'idsig_sha256 = "{sha256(IDSIG)}"\nabis = ["x86_64", "arm64-v8a"]\n')
+    # As in generate.py, a committed label beats the APK's, and committed abis do not.
+    (PACKAGE / "2/props.toml").write_text('label = "Override"\nabis = ["x86"]\n')
+    (PACKAGE / "2/base.apk.idsig").write_bytes(IDSIG)
+    (PACKAGE / "icon.webp").write_bytes(ICON)
+    (PACKAGE / "common-props.toml").write_text(
+        f'signatures = ["{"ab" * 32}"]\nsource = "Mirror"\nrequestUpdateOwnership = false\n')
+    Path("static").mkdir()
+    Path("static/index.html").write_text("landing page")
+
+
+def build_site(site):
+    """Builds the site the build job would upload. Returns the packages that must end up signed."""
+    shutil.copytree("static", site)
+    for code in ("1", "2"):
+        (site / "packages/a.b" / code).mkdir(parents=True)
+        subprocess.run(["brotli", f"--output={site / 'packages/a.b' / code / 'base.apk.br'}",
+                        str(PACKAGE / code / "base.apk")], check=True)
+    shutil.copy(PACKAGE / "2/base.apk.idsig", site / "packages/a.b/2")
+    shutil.copy(PACKAGE / "icon.webp", site / "packages/a.b")
+    br = (site / "packages/a.b/2/base.apk.br").read_bytes()
+    packages = {"a.b": {
+        "signatures": ["ab" * 32], "source": "Mirror", "requestUpdateOwnership": False,
+        "iconType": "webp", "iconSha256": sha256(ICON), "iconSize": len(ICON),
+        "variants": {"2": {
+            "versionCode": 2, "versionName": "2.0", "label": "Override", "minSdk": 26, "channel": "stable",
+            "apks": ["base.apk"], "apkHashes": [sha256(APK)], "apkSizes": [len(APK)],
+            "apkBrHashes": [sha256(br)], "apkBrSizes": [len(br)],
+            "hasV4Signatures": True, "v4SignatureHashes": [sha256(IDSIG)], "v4SignatureSizes": [len(IDSIG)],
+            "abis": ["arm64-v8a", "x86_64"],
+        }},
+    }}
+    # What only the build job decides, set to values that must never be signed.
+    given = copy.deepcopy(packages)
+    given["a.b"]["variants"]["2"]["apkGzSizes"] = [float("nan")]
+    (site / "metadata.1.json").write_text(
+        json.dumps({"time": 99999999999, "packages": given, "fsVerityCerts": {}}, indent=1))
+    return packages
+
+
+def in_metadata(change):
+    """A tampering that edits the metadata: change(metadata, package, live variant)."""
+    def tamper(site):
+        file = site / "metadata.1.json"
+        metadata = json.loads(file.read_text())
+        package = metadata["packages"]["a.b"]
+        change(metadata, package, package["variants"]["2"])
+        file.write_text(json.dumps(metadata))
+    return tamper
+
+
+TAMPERED = {
+    "a swapped certificate pin": in_metadata(lambda m, p, v: p.update(signatures=["00" * 32])),
+    "false written as 0": in_metadata(lambda m, p, v: p.update(requestUpdateOwnership=0)),
+    "an icon pointed at another file": in_metadata(lambda m, p, v: p.update(iconType="webp/../2/base.apk.br")),
+    "a swapped APK hash": in_metadata(lambda m, p, v: v.update(apkHashes=["00" * 32])),
+    "a raised minimum SDK": in_metadata(lambda m, p, v: v.update(minSdk=99)),
+    "an extra key on a variant": in_metadata(lambda m, p, v: v.update(maxSdk=1)),
+    "an extra package": in_metadata(lambda m, p, v: m["packages"].update({"c.d": p})),
+    "the retired version listed": in_metadata(lambda m, p, v: p["variants"].update({"1": v})),
+    "fs-verity certificates": in_metadata(lambda m, p, v: m.update(fsVerityCerts={"0": "AAAA"})),
+    "an extra file": lambda site: (site / "packages/evil.apk").write_text("x"),
+    "a link out of the site": lambda site: (site / "etc").symlink_to("/etc"),
+    "a changed download": lambda site: (site / "packages/a.b/2/base.apk.br").write_bytes(b"bomb"),
+    "a missing v4 signature": lambda site: (site / "packages/a.b/2/base.apk.idsig").unlink(),
+    "a changed landing page": lambda site: (site / "index.html").write_text("other"),
+}
+
+
+def check_pins(site):
+    return subprocess.run([str(CHECK_PINS), str(site)], capture_output=True, text=True)
+
+
+def main():
+    with tempfile.TemporaryDirectory() as tmp:
+        os.chdir(tmp)
+        write_tree()
+        packages = build_site(Path("site"))
+
+        shutil.copytree("site", "accepted")
+        start = int(time.time())
+        result = check_pins("accepted")
+        assert result.returncode == 0, f"the untouched site was refused:\n{result.stdout}{result.stderr}"
+        signed = Path("accepted/metadata.1.json").read_bytes()
+        metadata = json.loads(signed)
+        assert start <= metadata["time"] <= time.time(), "the time is not this run's clock"
+        assert signed == json.dumps(metadata, separators=(",", ":"), allow_nan=False).encode(), "not the compact form"
+        expected = {"time": metadata["time"], "packages": packages, "fsVerityCerts": {}}
+        assert json.dumps(metadata, sort_keys=True) == json.dumps(expected, sort_keys=True), \
+            f"the metadata left for signing is not the expected one:\n{signed.decode()}"
+
+        for title, tamper in TAMPERED.items():
+            shutil.copytree("site", "tampered")
+            tamper(Path("tampered"))
+            result = check_pins("tampered")
+            assert result.returncode == 1 and "::error::" in result.stdout, \
+                f"{title}: not refused\n{result.stdout}{result.stderr}"
+            shutil.rmtree("tampered")
+        os.chdir("/")
+    print(f"check-pins wrote the expected metadata and refused {len(TAMPERED)} tampered sites.")
+
+
+if __name__ == "__main__":
+    main()

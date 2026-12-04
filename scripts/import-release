@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+# Imports one GitHub release of an app: verifies its attestation and signer,
+# pins the APK in a new version directory and retires the previous version.
+# Progress goes to stderr; the Markdown summary on stdout becomes the pull
+# request body.
+
+import hashlib
+import json
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+from pathlib import Path
+
+PACKAGES = Path("apps/packages")
+TAG = re.compile(r"[0-9A-Za-z][0-9A-Za-z._-]*")
+CERT_DIGEST = re.compile(r"certificate SHA-256 digest: ([0-9a-f]{64})")
+# all_abis in generate.py, which stops on any other.
+ABIS = {"arm64-v8a", "x86_64", "armeabi-v7a", "x86"}
+
+
+def fail(message):
+    sys.exit(f"::error::{message}")
+
+
+def log(message):
+    print(message, file=sys.stderr)
+
+
+def load_toml(file):
+    with open(file, "rb") as f:
+        return tomllib.load(f)
+
+
+def file_sha256(file):
+    with open(file, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def run(*command):
+    """Runs a command with its stderr shown, and returns its stdout."""
+    try:
+        return subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True).stdout
+    except FileNotFoundError:
+        fail(f"{command[0]} is not on PATH. This script needs gh, aapt2 and apksigner.")
+    except subprocess.CalledProcessError as e:
+        if e.stdout:
+            log(e.stdout)
+        fail(f"{shlex.join(command)} failed with exit code {e.returncode}; see its output above.")
+
+
+def parse_badging(badging):
+    """Reads `aapt2 dump badging` output exactly the way generate.py does.
+
+    scripts/check-pins compares what generate.py publishes with what is written here, so the
+    two readings must not differ: keep this in step with process_pkg_version in generate.py.
+    """
+    lines = badging.split("\n")
+    first = shlex.split(lines[0])
+    if first[:1] != ["package:"]:
+        fail(f"Unexpected aapt2 badging output: {shlex.join(first)}")
+    apk = {"abis": set()}
+    for kv in first:
+        if kv.startswith("versionName"):
+            apk["version_name"] = kv.split("=")[1]
+        elif kv.startswith("versionCode"):
+            apk["version_code"] = kv.split("=")[1]
+        elif kv.startswith("name"):
+            apk["package"] = kv.split("=")[1]
+    for line in lines[1:-1]:
+        kv = shlex.split(line)
+        if not kv:
+            continue
+        if kv[0].startswith("application-label:"):
+            apk["label"] = kv[0].split(":")[1]
+        elif kv[0].startswith("minSdkVersion"):
+            apk["min_sdk"] = kv[0].split(":")[1]
+        elif kv[0].startswith("native-code") or kv[0].startswith("alt-native-code"):
+            apk["abis"].update(kv[1:])
+    for key in ("package", "version_code", "version_name", "label", "min_sdk"):
+        if not apk.get(key):
+            fail(f"The APK's badging has no {key.replace('_', ' ')}, which this repository pins for every version.")
+    if not apk["version_code"].isdigit() or not apk["min_sdk"].isdigit():
+        fail(f"Unexpected aapt2 badging output: {shlex.join(first)}")
+    apk["version_code"], apk["min_sdk"] = int(apk["version_code"]), int(apk["min_sdk"])
+    if apk["abis"] - ABIS:
+        fail(f"The APK has native code for {', '.join(sorted(apk['abis'] - ABIS))}, which generate.py does not accept.")
+    apk["abis"] = sorted(apk["abis"])
+    return apk
+
+
+def parse_cert_digest(apksigner_output):
+    digests = set(CERT_DIGEST.findall(apksigner_output))
+    if len(digests) != 1:
+        fail(f"Expected exactly one signing certificate, found {len(digests)}: {', '.join(sorted(digests))}")
+    return digests.pop()
+
+
+def version_dirs(package_dir):
+    return sorted((d for d in package_dir.iterdir() if d.name.isdigit() and d.is_dir()), key=lambda d: int(d.name))
+
+
+def retire(package_dir):
+    """Marks every live version old and deletes every version that already was.
+
+    Returns (retired, removed) as lists of version directory names.
+    """
+    channels = {}
+    for version_dir in version_dirs(package_dir):
+        channel_file = version_dir / "channel.toml"
+        if not channel_file.is_file():
+            fail(f"{version_dir} has no channel.toml. Fix or delete that directory first.")
+        channels[version_dir] = load_toml(channel_file).get("channel")
+    retired, removed = [], []
+    for version_dir, channel in channels.items():
+        if channel == "old":
+            shutil.rmtree(version_dir)
+            removed.append(version_dir.name)
+        else:
+            (version_dir / "channel.toml").write_text('channel = "old"\n')
+            retired.append(version_dir.name)
+    return retired, removed
+
+
+def toml_line(key, value):
+    # A JSON string is a valid TOML basic string, except for the surrogate pairs that
+    # ensure_ascii would write for characters such as emoji.
+    return f"{key} = {json.dumps(value, ensure_ascii=False)}\n"
+
+
+def main():
+    if len(sys.argv) != 3:
+        sys.exit("usage: scripts/import-release <package> <tag>")
+    package, tag = sys.argv[1:]
+
+    if not PACKAGES.is_dir():
+        fail(f"{PACKAGES} not found. Run this from the repository root.")
+    package_dir = PACKAGES / package
+    # Exact match against the directory entries, so a name like ../x cannot escape.
+    if package not in {d.name for d in PACKAGES.iterdir()} or not (package_dir / "source.toml").is_file() \
+            or not (package_dir / "common-props.toml").is_file():
+        fail(f"{package} is not a package in {PACKAGES} with common-props.toml and source.toml.")
+    if not TAG.fullmatch(tag):
+        fail(f"{tag!r} is not a valid tag.")
+
+    source = load_toml(package_dir / "source.toml")
+    missing = {"repo", "asset", "signer_workflow"} - source.keys()
+    if missing:
+        fail(f"{package_dir / 'source.toml'} is missing {', '.join(sorted(missing))}.")
+    repo, signer_workflow = source["repo"], source["signer_workflow"]
+    asset_name = source["asset"].replace("{tag}", tag)
+
+    log(f"Reading release {tag} of {repo}")
+    release = json.loads(run("gh", "release", "view", tag, "--repo", repo, "--json", "assets,isDraft,tagName"))
+    if release["isDraft"]:
+        fail(f"Release {tag} of {repo} is a draft. Publish it first.")
+    if release["tagName"] != tag:
+        fail(f"gh returned release {release['tagName']} for tag {tag}.")
+    assets = {a["name"]: a for a in release["assets"]}
+    if asset_name not in assets:
+        fail(f"Release {tag} of {repo} has no asset {asset_name}. Its assets: {', '.join(sorted(assets)) or 'none'}.")
+    wanted = [assets[asset_name]]
+    if asset_name + ".idsig" in assets:
+        wanted.append(assets[asset_name + ".idsig"])
+    for asset in wanted:
+        if not asset["url"].startswith("https://"):
+            fail(f"The URL of {asset['name']} is not https: {asset['url']}")
+
+    signatures = load_toml(package_dir / "common-props.toml").get("signatures", [])
+    existing = [int(d.name) for d in version_dirs(package_dir)]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        hashes = {}
+        for asset in wanted:
+            name = asset["name"]
+            log(f"Downloading {name}")
+            run("gh", "release", "download", tag, "--repo", repo, "--pattern", name, "--dir", tmp)
+            file = Path(tmp) / name
+            log(f"Verifying the attestation of {name}")
+            log(run("gh", "attestation", "verify", str(file), "--repo", repo,
+                    "--signer-workflow", signer_workflow, "--source-ref", f"refs/tags/{tag}",
+                    "--deny-self-hosted-runners"))
+            hashes[name] = file_sha256(file)
+            digest = asset.get("digest")
+            if digest and digest != f"sha256:{hashes[name]}":
+                fail(f"{name} has SHA-256 {hashes[name]}, but the release lists {digest}.")
+
+        apk = str(Path(tmp) / asset_name)
+        badging = parse_badging(run("aapt2", "dump", "badging", apk))
+        version_code, version_name = badging["version_code"], badging["version_name"]
+        if badging["package"] != package:
+            fail(f"{asset_name} is the package {badging['package']}, not {package}.")
+        cert = parse_cert_digest(run("apksigner", "verify", "--print-certs", apk))
+
+    if not signatures:
+        fail(
+            f"{package} has no pinned signing certificate yet. The APK is signed by {cert}. Confirm "
+            f"that against the developer's published fingerprint, add it to signatures in "
+            f"{package_dir / 'common-props.toml'}, commit, and run the import again."
+        )
+    if cert not in signatures:
+        fail(
+            f"{asset_name} is signed by {cert}, which is not in the signatures of {package}. "
+            f"Do not import it unless the developer has published that certificate as a new one."
+        )
+    if existing and version_code <= max(existing):
+        fail(f"{asset_name} has versionCode {version_code}, which is not newer than {max(existing)}.")
+
+    pins = {"tag": tag, "url": wanted[0]["url"], "sha256": hashes[asset_name]}
+    if len(wanted) == 2:
+        pins |= {"idsig_url": wanted[1]["url"], "idsig_sha256": hashes[wanted[1]["name"]]}
+    # What the APK declares, pinned so that check-pins can hold the published metadata to it.
+    pins |= {"version_name": version_name, "label": badging["label"], "min_sdk": badging["min_sdk"]}
+    if badging["abis"]:
+        pins["abis"] = badging["abis"]
+    release_toml = "".join(toml_line(key, value) for key, value in pins.items())
+    # Before anything is changed: a file that does not read back would stop every later publish.
+    try:
+        reads_back = tomllib.loads(release_toml) == pins
+    except tomllib.TOMLDecodeError:
+        reads_back = False
+    if not reads_back:
+        fail(f"The label or version name of {asset_name} has characters that release.toml cannot hold.")
+
+    retired, removed = retire(package_dir)
+    version_dir = package_dir / str(version_code)
+    version_dir.mkdir()
+    (version_dir / "channel.toml").write_text('channel = "stable"\n')
+    (version_dir / "release.toml").write_text(release_toml, encoding="utf-8")
+    log(f"Wrote {version_dir}")
+
+    attested = "the APK and its `.idsig`" if len(wanted) == 2 else "the APK"
+    print(f"""Import of `{package}` {tag}.
+
+| | |
+| --- | --- |
+| Package | `{package}` |
+| Tag | `{tag}` |
+| versionCode | {version_code} |
+| versionName | {version_name} |
+| APK SHA-256 | `{hashes[asset_name]}` |
+| Signer certificate | `{cert}` |
+| Retired to `old` | {", ".join(retired) or "none"} |
+| Removed | {", ".join(removed) or "none"} |
+
+The build provenance attestation of {attested} was verified against `{signer_workflow}` at `refs/tags/{tag}`.""")
+
+
+if __name__ == "__main__":
+    main()

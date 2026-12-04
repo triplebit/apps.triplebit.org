@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+# Fails unless the client's repository parser would accept apps/metadata.1.json,
+# or the metadata file given as an argument. The client rejects the whole
+# repository over one bad value, so every rule here mirrors
+# app/src/main/java/app/grapheneos/apps/core/Repo.kt in triplebit/AppStore.
+
+import json
+import os
+import re
+import sys
+
+METADATA = "apps/metadata.1.json"
+# Stricter than the client, which accepts either case: generate.py and apksigner write lowercase.
+HEX64 = re.compile(r"[0-9a-f]{64}")
+VERSION_CODE = re.compile(r"0|[1-9][0-9]*")
+# The names of the client's PackageSource enum in Repo.kt.
+SOURCES = {"GrapheneOS", "GrapheneOS_build", "Mirror", "Google"}
+# The client's ReleaseChannel enum; generate.py leaves "old" versions out of the metadata.
+CHANNELS = {"alpha", "beta", "stable"}
+# Read with a cast to String in Repo.kt, so any other type crashes the parser.
+OPTIONAL_STRINGS = {"description", "versionName", "releaseNotes", "originalPackage", "iconType"}
+
+
+def is_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def is_hex(value):
+    return isinstance(value, str) and HEX64.fullmatch(value) is not None
+
+
+def check(metadata):
+    """Returns (errors, rows), one row per published variant."""
+    errors = []
+    rows = []
+
+    if not isinstance(metadata, dict):
+        return ["the metadata is not a JSON object"], rows
+    if not is_int(metadata.get("time")):
+        errors.append("time is not an integer")
+    packages = metadata.get("packages")
+    if not isinstance(packages, dict):
+        return errors + ["packages is not an object"], rows
+
+    for name, package in packages.items():
+        if not isinstance(package, dict):
+            errors.append(f"{name}: not an object")
+            continue
+        for key in OPTIONAL_STRINGS & package.keys():
+            if not isinstance(package[key], str):
+                errors.append(f"{name}: {key} is not a string")
+        signatures = package.get("signatures")
+        if not isinstance(signatures, list) or not all(is_hex(s) for s in signatures):
+            errors.append(f"{name}: signatures is not a list of 64-character hex strings")
+            signatures = []
+        if "source" in package and (not isinstance(package["source"], str) or package["source"] not in SOURCES):
+            errors.append(f"{name}: source {package['source']!r} is not one of {sorted(SOURCES)}")
+        if "iconType" in package:
+            if not is_hex(package.get("iconSha256")):
+                errors.append(f"{name}: iconType is set but iconSha256 is not 64 hex characters")
+            if not is_int(package.get("iconSize")):
+                errors.append(f"{name}: iconType is set but iconSize is not an integer")
+        variants = package.get("variants")
+        if not isinstance(variants, dict):
+            errors.append(f"{name}: variants is not an object")
+            continue
+        if variants and not signatures:
+            errors.append(f"{name}: has variants but no signatures")
+
+        for version_code, variant in variants.items():
+            where = f"{name} {version_code}"
+            # The client parses the key as a number and builds the download path from the number.
+            if not VERSION_CODE.fullmatch(version_code):
+                errors.append(f"{where}: the variant key is not a versionCode without leading zeros")
+            if not isinstance(variant, dict):
+                errors.append(f"{where}: not an object")
+                continue
+            errors += [f"{where}: {e}" for e in check_variant(variant)]
+            sizes = variant.get("apkSizes")
+            rows.append((
+                name,
+                version_code,
+                str(variant.get("versionName", version_code)),
+                str(variant.get("channel", "stable")),
+                f"{sum(sizes) / 1048576:.1f} MiB" if isinstance(sizes, list) and all(map(is_int, sizes)) else "?",
+            ))
+
+    if not rows:
+        errors.append("no package has a variant, so the store would be empty")
+    return errors, rows
+
+
+def check_variant(variant):
+    errors = []
+    for key in OPTIONAL_STRINGS & variant.keys():
+        if not isinstance(variant[key], str):
+            errors.append(f"{key} is not a string")
+    if not isinstance(variant.get("label"), str):
+        errors.append("label is not a string")
+    if "channel" in variant and (not isinstance(variant["channel"], str) or variant["channel"] not in CHANNELS):
+        errors.append(f"channel {variant['channel']!r} is not one of {sorted(CHANNELS)}")
+    apks = variant.get("apks")
+    if not isinstance(apks, list) or not apks or not all(isinstance(a, str) for a in apks):
+        return errors + ["apks is not a non-empty list of names"]
+
+    lists = {"apkHashes": is_hex, "apkBrHashes": is_hex, "apkSizes": is_int, "apkBrSizes": is_int}
+    # The client reads v4 signature lists whenever they are present.
+    if variant.get("hasV4Signatures") is True or "v4SignatureSizes" in variant or "v4SignatureHashes" in variant:
+        lists |= {"v4SignatureSizes": is_int, "v4SignatureHashes": is_hex}
+    for key, valid in lists.items():
+        values = variant.get(key)
+        if not isinstance(values, list) or len(values) != len(apks):
+            errors.append(f"{key} is not a list of {len(apks)} values, one per APK")
+        elif not all(map(valid, values)):
+            kind = "64-character hex strings" if valid is is_hex else "integers"
+            errors.append(f"{key} has values that are not {kind}")
+    return errors
+
+
+def table(rows, markdown):
+    header = ("Package", "versionCode", "versionName", "Channel", "APK size")
+    if markdown:
+        lines = [header, ("---",) * len(header), *rows]
+        return "".join("| " + " | ".join(row) + " |\n" for row in lines)
+    widths = [max(len(row[i]) for row in (header, *rows)) for i in range(len(header))]
+    return "".join("  ".join(c.ljust(w) for c, w in zip(row, widths)).rstrip() + "\n" for row in (header, *rows))
+
+
+def main():
+    if len(sys.argv) > 2:
+        sys.exit("usage: scripts/check-metadata [metadata file] (run from the repository root after ./generate.py)")
+    file = sys.argv[1] if len(sys.argv) == 2 else METADATA
+    try:
+        with open(file, encoding="utf-8") as f:
+            metadata = json.load(f)
+    except (OSError, ValueError) as e:
+        sys.exit(f"::error::Cannot read {file}: {e}. Run ./generate.py first, from the repository root.")
+
+    errors, rows = check(metadata)
+    if errors:
+        for error in errors:
+            print(f"::error::{file}: {error}")
+        sys.exit(1)
+
+    print(table(rows, markdown=False), end="")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as f:
+            f.write("### Packages to publish\n\n" + table(rows, markdown=True))
+
+
+if __name__ == "__main__":
+    main()

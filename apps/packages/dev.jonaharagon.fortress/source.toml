@@ -1,0 +1,3 @@
+repo = "jonaharagon/fortress"
+asset = "Fortress-{tag}.apk"
+signer_workflow = "jonaharagon/work-profiles/.github/workflows/android-release.yml"

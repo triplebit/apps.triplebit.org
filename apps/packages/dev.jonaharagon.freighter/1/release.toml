@@ -1,0 +1,6 @@
+tag = "0.1.0"
+url = "https://github.com/jonaharagon/freighter/releases/download/0.1.0/Freighter-0.1.0.apk"
+sha256 = "4ad02a7ee9520b3659fce2ab2b88b5a197a2cbc86c3e5cc6685b8e922ca5ab10"
+version_name = "0.1.0"
+label = "Freighter"
+min_sdk = 31

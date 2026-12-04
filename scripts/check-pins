@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+# Holds a built site to the files committed here, then writes the metadata that
+# gets signed.
+#
+# The sign job runs this on the build job's artifact before it loads the key.
+# The build job ran downloaded tools, so nothing it made is trusted. This script
+# works out the whole site again from the committed toml files and the pinned
+# downloads: every value of the metadata and the SHA-256 of every file. It
+# refuses a site that differs, and then replaces the site's metadata.1.json with
+# its own, stamped with this job's clock. So upstream's generate.py is checked
+# against the pins on every publish, and no byte it wrote is signed.
+#
+# Run from the repository root after scripts/fetch-apks, with brotli on PATH.
+
+import hashlib
+import json
+import subprocess
+import sys
+import time
+import tomllib
+from pathlib import Path
+
+PACKAGES = Path("apps/packages")
+STATIC = Path("static")
+# The gzip size generate.py reports. No client reads it and working it out would
+# need zopfli, so it is neither compared nor written to the signed metadata.
+NOT_REPRODUCED = {"apkGzSizes"}
+
+
+def load_toml(file):
+    with open(file, "rb") as f:
+        return tomllib.load(f)
+
+
+def file_sha256(file):
+    with open(file, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def same(a, b):
+    # Not ==, which calls 1 and true equal. The client's JSON parser does not.
+    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+
+
+def brotli(apk):
+    """Compresses the way compress-apks does. Returns the SHA-256 and size of the result."""
+    out = apk.with_name(apk.name + ".br.pin")
+    out.unlink(missing_ok=True)
+    try:
+        subprocess.run(["brotli", "--suffix=.br.pin", str(apk)], check=True)
+        return file_sha256(out), out.stat().st_size
+    finally:
+        out.unlink(missing_ok=True)
+
+
+def pinned(file, sha256):
+    if not file.is_file() or file_sha256(file) != sha256:
+        sys.exit(f"::error::{file} is not the pinned file. Run scripts/fetch-apks first.")
+    return file
+
+
+def expected_site():
+    """Returns (packages, files): the metadata's packages and each site file's SHA-256."""
+    packages = {}
+    # Dotfiles are skipped because the artifact upload drops them.
+    files = {str(f.relative_to(STATIC)): file_sha256(f) for f in STATIC.rglob("*")
+             if f.is_file() and not any(part.startswith(".") for part in f.relative_to(STATIC).parts)}
+    for package_dir in sorted(PACKAGES.iterdir()):
+        name = package_dir.name
+        package = load_toml(package_dir / "common-props.toml")
+        icon = package_dir / "icon.webp"
+        if icon.is_file():
+            package |= {"iconType": "webp", "iconSha256": file_sha256(icon), "iconSize": icon.stat().st_size}
+            files[f"packages/{name}/icon.webp"] = package["iconSha256"]
+        package["variants"] = {}
+        for version_dir in sorted((d for d in package_dir.iterdir() if d.name.isdigit() and d.is_dir()),
+                                  key=lambda d: int(d.name)):
+            release = load_toml(version_dir / "release.toml")
+            committed = load_toml(version_dir / "channel.toml")
+            if (version_dir / "props.toml").is_file():
+                committed |= load_toml(version_dir / "props.toml")
+            apk = pinned(version_dir / "base.apk", release["sha256"])
+            br_sha256, br_size = brotli(apk)
+            published = f"packages/{name}/{version_dir.name}"
+            files[f"{published}/base.apk.br"] = br_sha256
+            idsig = None
+            if "idsig_sha256" in release:
+                idsig = pinned(version_dir / "base.apk.idsig", release["idsig_sha256"])
+                files[f"{published}/base.apk.idsig"] = release["idsig_sha256"]
+            if committed.get("channel") == "old":
+                continue
+            # The same order as generate.py: what the APK declares, then the committed
+            # toml keys over it, then what is computed from the files.
+            variant = {"versionCode": int(version_dir.name), "versionName": release["version_name"],
+                       "label": release["label"], "minSdk": release["min_sdk"]}
+            variant |= committed
+            variant |= {"apks": ["base.apk"], "apkHashes": [release["sha256"]], "apkSizes": [apk.stat().st_size],
+                        "apkBrHashes": [br_sha256], "apkBrSizes": [br_size]}
+            if idsig:
+                variant |= {"hasV4Signatures": True, "v4SignatureHashes": [release["idsig_sha256"]],
+                            "v4SignatureSizes": [idsig.stat().st_size]}
+            if "abis" in release:
+                variant["abis"] = sorted(release["abis"])
+            package["variants"][version_dir.name] = variant
+        packages[name] = package
+    return packages, files
+
+
+def differences(given, expected, allowed, where):
+    """Every expected key must be there with exactly that value, and no key beyond those and the allowed ones."""
+    if not isinstance(given, dict):
+        return [f"{where}: missing from the metadata"]
+    errors = [f"{where}: {key} is not what is committed, pinned or recomputed here"
+              for key, value in expected.items() if key not in given or not same(given[key], value)]
+    extra = given.keys() - expected.keys() - allowed
+    if extra:
+        errors.append(f"{where}: keys that nothing here accounts for: {', '.join(sorted(extra))}")
+    return errors
+
+
+def check(site, packages, files):
+    errors = []
+    metadata = json.loads((site / "metadata.1.json").read_text(encoding="utf-8"))
+    if not isinstance(metadata, dict) or not isinstance(metadata.get("packages"), dict):
+        return ["the metadata is not an object with packages"]
+    if metadata.keys() - {"time", "packages", "fsVerityCerts"} or not same(metadata.get("fsVerityCerts", {}), {}):
+        errors.append("the metadata has top-level content that this repository never generates")
+
+    given = metadata["packages"]
+    if given.keys() != packages.keys():
+        errors.append(f"the metadata lists {sorted(given)}, but {sorted(packages)} are committed")
+    for name, package in packages.items():
+        published = given.get(name)
+        properties = {key: value for key, value in package.items() if key != "variants"}
+        errors += differences(published, properties, {"variants"}, name)
+        variants = published.get("variants") if isinstance(published, dict) else None
+        if not isinstance(variants, dict) or variants.keys() != package["variants"].keys():
+            errors.append(f"{name}: the live versions are not {sorted(package['variants'])}")
+            continue
+        for version, variant in package["variants"].items():
+            errors += differences(variants[version], variant, NOT_REPRODUCED, f"{name} {version}")
+
+    expected = files | {"metadata.1.json": None}
+    entries = list(site.rglob("*"))
+    # The Pages upload follows links, so a link would publish a file of this runner.
+    errors += [f"{f.relative_to(site)}: a symbolic link" for f in entries if f.is_symlink()]
+    found = {str(f.relative_to(site)) for f in entries if f.is_file()}
+    errors += [f"{file}: not a file this repository publishes" for file in sorted(found - expected.keys())]
+    errors += [f"{file}: missing from the site" for file in sorted(expected.keys() - found)]
+    errors += [f"{file}: not the committed, pinned or recomputed content" for file in sorted(found & expected.keys())
+               if expected[file] is not None and file_sha256(site / file) != expected[file]]
+    return errors
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit("usage: scripts/check-pins <site directory> (run from the repository root)")
+    site = Path(sys.argv[1])
+    packages, files = expected_site()
+    errors = check(site, packages, files)
+    for error in errors:
+        print(f"::error::{error}")
+    if errors:
+        sys.exit(1)
+    # Written in the form generate.py uses. Clients refuse metadata older than the
+    # newest they have seen, so the time must come from this job, never from the artifact.
+    metadata = {"time": int(time.time()), "packages": packages, "fsVerityCerts": {}}
+    (site / "metadata.1.json").write_text(json.dumps(metadata, separators=(",", ":"), allow_nan=False))
+    print(f"The site is exactly what the committed files produce. Wrote its metadata with time {metadata['time']}.")
+
+
+if __name__ == "__main__":
+    main()

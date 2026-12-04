@@ -1,0 +1,3 @@
+repo = "privacyguides/verified-apps-android"
+asset = "VerifiedApps-{tag}.apk"
+signer_workflow = "privacyguides/.github/.github/workflows/sign-artifact.yml"

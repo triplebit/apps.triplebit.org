@@ -1,0 +1,9 @@
+# The release certificate's SHA-256 (lowercase hex, no colons): the same certificate as
+# SIGNING_CERT_SHA256 in jonaharagon/work-profiles' android-release.yml.
+signatures = ["337184dcbacd1b90ebc3a77c511239cd423d9c6c88dcef51b12089c203c382d6"]
+source = "Mirror"
+requestUpdateOwnership = false
+
+description = """
+Fortress creates and manages an Android work profile: a second space inside your main profile where you can install apps and keep them isolated from your personal apps.
+"""

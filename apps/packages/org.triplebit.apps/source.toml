@@ -1,0 +1,3 @@
+repo = "triplebit/AppStore"
+asset = "TriplebitApps-{tag}.apk"
+signer_workflow = "triplebit/AppStore/.github/workflows/release.yml"
