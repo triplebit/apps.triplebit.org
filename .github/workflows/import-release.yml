@@ -37,6 +37,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
+          persist-credentials: false
 
       # Matches the build-tools that Publish uses to read the same APK.
       - name: Install build-tools
@@ -54,22 +55,17 @@ jobs:
           scripts/import-release "$PACKAGE" "$TAG" | tee "${RUNNER_TEMP}/import-summary.md"
           cat "${RUNNER_TEMP}/import-summary.md" >> "$GITHUB_STEP_SUMMARY"
 
+      # Made through the API, where GitHub signs the commit as this workflow's
+      # bot: main only takes signed commits, and git has no key here. The branch
+      # belongs to this workflow, so a repeated import replaces it.
       - name: Commit import to a branch
         env:
+          GH_TOKEN: ${{ github.token }}
           PACKAGE: ${{ inputs.package }}
           TAG: ${{ inputs.tag }}
-        run: |
-          git switch -c "$BRANCH"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A apps/packages
-          git commit -m "Import ${PACKAGE} ${TAG}"
+        run: scripts/commit-import "$BRANCH" "Import ${PACKAGE} ${TAG}"
 
-      # The branch belongs to this workflow, so a repeated import replaces it.
-      - name: Push branch
-        run: git push --force origin "$BRANCH"
-
-      # The branch is pushed before the pull request is opened, so a failure to
+      # The branch is there before the pull request is opened, so a failure to
       # open it leaves nothing to redo but that one click.
       - name: Open pull request
         env:
