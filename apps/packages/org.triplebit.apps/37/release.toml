@@ -1,0 +1,9 @@
+tag = "v37"
+url = "https://github.com/triplebit/AppStore/releases/download/v37/TriplebitApps-v37.apk"
+sha256 = "ffe0aff652002c4901cf9bd159e134b2beb81ffa8532ff60c7cd7e8c0f8db9ab"
+idsig_url = "https://github.com/triplebit/AppStore/releases/download/v37/TriplebitApps-v37.apk.idsig"
+idsig_sha256 = "1c27f820a0ba877888a483ab591d6ae550b97a05a68aa25e9490fa480f1483fa"
+version_name = "37"
+label = "Triplebit Apps"
+min_sdk = 31
+abis = ["arm64-v8a", "x86_64"]
