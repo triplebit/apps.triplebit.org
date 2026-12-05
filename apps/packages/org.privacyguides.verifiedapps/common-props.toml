@@ -1,5 +1,5 @@
 signatures = ["405c6bd2ca7c3aae8f463c6f8b55bcf0ddac431c5ed8eaff65d106c9817a207f"]
-source = "Mirror"
+source = "PrivacyGuides"
 
 # Also distributed through GitHub, F-Droid repositories and Google Play, so updates stay with whichever installer the user chose.
 requestUpdateOwnership = false

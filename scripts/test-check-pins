@@ -41,7 +41,7 @@ def write_tree():
     (PACKAGE / "2/base.apk.idsig").write_bytes(IDSIG)
     (PACKAGE / "icon.webp").write_bytes(ICON)
     (PACKAGE / "common-props.toml").write_text(
-        f'signatures = ["{"ab" * 32}"]\nsource = "Mirror"\nrequestUpdateOwnership = false\n')
+        f'signatures = ["{"ab" * 32}"]\nsource = "Triplebit"\nrequestUpdateOwnership = false\n')
     Path("static").mkdir()
     Path("static/index.html").write_text("landing page")
 
@@ -57,7 +57,7 @@ def build_site(site):
     shutil.copy(PACKAGE / "icon.webp", site / "packages/a.b")
     br = (site / "packages/a.b/2/base.apk.br").read_bytes()
     packages = {"a.b": {
-        "signatures": ["ab" * 32], "source": "Mirror", "requestUpdateOwnership": False,
+        "signatures": ["ab" * 32], "source": "Triplebit", "requestUpdateOwnership": False,
         "iconType": "webp", "iconSha256": sha256(ICON), "iconSize": len(ICON),
         "variants": {"2": {
             "versionCode": 2, "versionName": "2.0", "label": "Override", "minSdk": 26, "channel": "stable",

@@ -14,7 +14,7 @@ METADATA = "apps/metadata.1.json"
 HEX64 = re.compile(r"[0-9a-f]{64}")
 VERSION_CODE = re.compile(r"0|[1-9][0-9]*")
 # The names of the client's PackageSource enum in Repo.kt.
-SOURCES = {"GrapheneOS", "GrapheneOS_build", "Mirror", "Google"}
+SOURCES = {"Triplebit", "PrivacyGuides", "JonahAragon", "Other"}
 # The client's ReleaseChannel enum; generate.py leaves "old" versions out of the metadata.
 CHANNELS = {"alpha", "beta", "stable"}
 # Read with a cast to String in Repo.kt, so any other type crashes the parser.
