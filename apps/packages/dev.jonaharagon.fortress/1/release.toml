@@ -1,0 +1,6 @@
+tag = "0.1.0"
+url = "https://github.com/jonaharagon/fortress/releases/download/0.1.0/Fortress-0.1.0.apk"
+sha256 = "333c556ef7727d495f1c918c42bba2c98ebd5c57c6b424975440e26fec1b375c"
+version_name = "0.1.0"
+label = "Fortress"
+min_sdk = 31
