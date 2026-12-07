@@ -1,0 +1,9 @@
+tag = "26.12.0"
+url = "https://github.com/privacyguides/verified-apps-android/releases/download/26.12.0/VerifiedApps-26.12.0.apk"
+sha256 = "f6b60060771a8b1bd7744f0d2f7178decf386356834fd40b6f9a6b0b9f5aaa3b"
+idsig_url = "https://github.com/privacyguides/verified-apps-android/releases/download/26.12.0/VerifiedApps-26.12.0.apk.idsig"
+idsig_sha256 = "6b2a5b147ac1a90f0b7e484cc94a5b7968d85b0200a8d5fe31811cd9da9046ec"
+version_name = "26.12.0"
+label = "Verified Apps"
+min_sdk = 28
+abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
