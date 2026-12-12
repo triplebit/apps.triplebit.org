@@ -1,0 +1,9 @@
+tag = "v39"
+url = "https://github.com/triplebit/AppStore/releases/download/v39/TriplebitApps-v39.apk"
+sha256 = "f7c16fc5b278aa7c70f0ca4ec73d86975d1ebfc655f02a7aa84e1fc5feff7622"
+idsig_url = "https://github.com/triplebit/AppStore/releases/download/v39/TriplebitApps-v39.apk.idsig"
+idsig_sha256 = "b6270f49f955a3ac78a20226f53d30a2caf9e32619f83fc3f96fcd9f6e321814"
+version_name = "39"
+label = "Triplebit Apps"
+min_sdk = 31
+abis = ["arm64-v8a", "x86_64"]
