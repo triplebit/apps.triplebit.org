@@ -44,7 +44,7 @@ verifies the release's attestation and signing certificate, pins the APK and ope
 1. Create `apps/packages/<package>/common-props.toml` with `signatures`, `source`, `description`
    and, for an app that is also distributed elsewhere, `requestUpdateOwnership = false`. Copy an
    existing package's file. `source` is the category the client lists the app under: `Triplebit`,
-   `PrivacyGuides`, `JonahAragon` or `Other`. A new one needs a client release that knows it first, and a
+   `PrivacyGuides`, `JonahAragon`, `Mirror` or `Other`. A new one needs a client release that knows it first, and a
    line in `SOURCES` in `scripts/check-metadata`.
 2. Take the signing certificate's SHA-256 from the developer's own published fingerprint (a
    website, README or signed release notes). Write it as lowercase hex without colons.

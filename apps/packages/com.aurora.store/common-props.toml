@@ -1,6 +1,6 @@
 # "Certificate Fingerprints" in Aurora Store's README on GitLab. F-Droid's build is signed by F-Droid instead.
 signatures = ["4c626157ad02bda3401a7263555f68a79663fc3e13a4d4369a12570941aa280f"]
-source = "Other"
+source = "Mirror"
 
 # An app store that updates itself: keep it out of bulk updates and never take update ownership.
 requestUpdateOwnership = false
