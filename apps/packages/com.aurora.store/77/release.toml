@@ -1,0 +1,7 @@
+tag = "4.8.5"
+url = "https://gitlab.com/-/project/6922885/uploads/4607a6c0c99b23c9f29d978dc7b44169/AuroraStore-4.8.5.apk"
+sha256 = "8de3fee45516ceff15564606adc63e1032c9460c49521aa0c2fee9065d0424a1"
+version_name = "4.8.5"
+label = "Aurora Store"
+min_sdk = 23
+abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]

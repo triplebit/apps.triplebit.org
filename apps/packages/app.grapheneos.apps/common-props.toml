@@ -1,0 +1,11 @@
+# Matches the signature of app.grapheneos.apps in https://apps.grapheneos.org/metadata.1.0.sjson
+signatures = ["3384c31fce4a7c008a8f7b2652bc48cc4321f1d2c877b18e30a4ed619af12f6b"]
+source = "Other"
+
+# An app store that updates itself: keep it out of bulk updates and never take update ownership.
+requestUpdateOwnership = false
+optOutOfBulkUpdates = true
+
+description = """
+The GrapheneOS App Store installs and updates GrapheneOS apps and a mirror of Google Play Services from apps.grapheneos.org.
+"""

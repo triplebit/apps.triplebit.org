@@ -56,6 +56,9 @@ verifies the release's attestation and signing certificate, pins the APK and ope
 
 A package with no version directories is published without variants, and the client skips it.
 
+F-Droid, Aurora Store and the GrapheneOS App Store publish no GitHub attestation, so they have no
+`source.toml` and `import-release` cannot import them. Their `release.toml` is written by hand.
+
 ## Removing a version or an app
 
 To remove a version, delete its `<versionCode>` directory and merge. If it was the live version,

@@ -1,0 +1,7 @@
+tag = "2.0.3"
+url = "https://f-droid.org/repo/org.fdroid.fdroid_2000053.apk"
+sha256 = "dac55a0d17b1edf7e7286b48cfbd70c7c52fbb32a00af062c68830a437c47959"
+version_name = "2.0.3"
+label = "F-Droid"
+min_sdk = 24
+abis = ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]

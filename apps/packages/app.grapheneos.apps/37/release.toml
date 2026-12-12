@@ -1,0 +1,9 @@
+tag = "37"
+url = "https://github.com/GrapheneOS/AppStore/releases/download/37/AppStore-37.apk"
+sha256 = "23dc49313d2ff508b0249f767a81ed48892e57b90ed1094a8d094fd41f6df3b7"
+idsig_url = "https://github.com/GrapheneOS/AppStore/releases/download/37/AppStore-37.apk.idsig"
+idsig_sha256 = "79320fe0b98afda07f6c3e41bf7f8234e9bb546e1776ecb810ac9f4b149e2ef6"
+version_name = "37"
+label = "App Store"
+min_sdk = 31
+abis = ["arm64-v8a", "x86_64"]

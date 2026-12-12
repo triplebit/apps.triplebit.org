@@ -1,0 +1,11 @@
+# Matches the signer F-Droid lists for its own client in https://f-droid.org/repo/index-v2.json
+signatures = ["43238d512c1e5eb2d6569f4a3afbf5523418b82e0a3ed1552770abb9a9c9ccab"]
+source = "Other"
+
+# An app store that updates itself: keep it out of bulk updates and never take update ownership.
+requestUpdateOwnership = false
+optOutOfBulkUpdates = true
+
+description = """
+F-Droid is an app store for free and open source Android apps.
+"""
